@@ -174,6 +174,7 @@ const CAPTCHA_SELECTORS = [
 
 const BANK_HOST_PATTERNS = [
   /(^|\.)ccb\.com$/i,
+  /(^|\.)ccb\.cn$/i,
   /(^|\.)icbc\.com\.cn$/i,
   /(^|\.)boc\.cn$/i,
   /(^|\.)abchina\.com$/i,
@@ -553,7 +554,7 @@ async function applyBranchTarget(target, usedElements, options = {}) {
     return {
       filled: false,
       skippedForSms: true,
-      notice: '已填基础信息并聚焦附加码；建行需先获取短信，再点浮条网点一键选择',
+      notice: '已填基础信息并聚焦附加码；发完短信后将自动选网点并聚焦短信框',
       noticeType: 'warning'
     };
   }
@@ -636,45 +637,84 @@ async function applyBranchTarget(target, usedElements, options = {}) {
       if (branchResult.matched && branchResult.option) {
         const opt = branchResult.option;
         const optText = (opt.text || '').trim();
+        let clickedQuickLink = false;
 
         if (xzwdInput && isFillableElement(xzwdInput, 'appointmentBranch', usedElements)) {
-          setInputValue(xzwdInput, optText);
+          // Trigger focus first so CCB FN008Packer initializes internal `q` and opens panel,
+          // then write full branch name + keyup to filter page-2+ branches onto page 1.
+          xzwdInput.dispatchEvent(new Event('focus', { bubbles: true }));
+          const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+          if (descriptor && typeof descriptor.set === 'function') {
+            descriptor.set.call(xzwdInput, optText);
+          } else {
+            xzwdInput.value = optText;
+          }
+          xzwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+          xzwdInput.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true, key: 'Enter' }));
           usedElements.add(xzwdInput);
+
+          // Click exact matching item in CCB quickQuery dropdown so native $query_getClickValue()
+          // syncs hidden inputs, closes the panel, and runs getNJNB_WD_DATE().
+          const quickLinks = Array.from(document.querySelectorAll('#quickQuery_content_box a'));
+          let matchedLink = quickLinks.find(link => {
+            const titleSpan = link.querySelector('.quickQuery_title');
+            const linkTitle = titleSpan ? (titleSpan.textContent || '').trim() : '';
+            return linkTitle === optText && isElementVisible(link);
+          });
+          if (!matchedLink) {
+            matchedLink = quickLinks.find(link => (link.textContent || '').includes(optText) && isElementVisible(link));
+          }
+
+          if (matchedLink) {
+            matchedLink.click();
+            clickedQuickLink = true;
+          } else {
+            xzwdInput.dispatchEvent(new Event('change', { bubbles: true }));
+            xzwdInput.dispatchEvent(new Event('blur', { bubbles: true }));
+          }
         }
 
-        const setElVal = (id, attr) => {
+        if (clickedQuickLink) {
+          // Yield briefly so Blink executes javascript:$query_getClickValue(...) before checking CheckWeek_input
+          await new Promise(resolve => setTimeout(resolve, 30));
+          // Allow async JSONP getNJNB_WD_DATE() a brief window to populate #CheckWeek_input
+          await waitForCondition(() => {
+            const cw = (document.getElementById('CheckWeek_input')?.value || '').trim();
+            return /^\d{8}(,\d{8})*$/.test(cw);
+          }, 600, 40);
+        }
+
+        const isValidAttrVal = (val) => val != null && val !== '' && val !== 'undefined' && val !== 'null';
+        const setElVal = (id, attr, force = false) => {
           const el = document.getElementById(id);
           const val = opt.getAttribute(attr);
-          if (el && val != null) {
+          if (el && isValidAttrVal(val) && (force || !String(el.value || '').trim() || el.value === 'undefined')) {
             el.value = val;
           }
         };
-        const setElHtml = (id, attr) => {
+        const setElHtml = (id, attr, force = false) => {
           const el = document.getElementById(id);
           const val = opt.getAttribute(attr);
-          if (el && val != null) {
+          if (el && isValidAttrVal(val) && (force || !String(el.textContent || '').trim())) {
             el.textContent = val;
           }
         };
 
-        setElHtml('KYY_DIV', 'jnbsl');
-        setElHtml('area_wd', 'wddz');
-        setElVal('CheckWeek_input', 'WEEKEND');
-        setElVal('ORG_ADD', 'wddz');
-        setElVal('ORG_TEL', 'wddh');
-        setElVal('WDMJ', 'wdmj');
+        setElHtml('KYY_DIV', 'jnbsl', !clickedQuickLink);
+        setElHtml('area_wd', 'wddz', !clickedQuickLink);
+        setElVal('CheckWeek_input', 'WEEKEND', !clickedQuickLink);
+        setElVal('ORG_ADD', 'wddz', !clickedQuickLink);
+        setElVal('ORG_TEL', 'wddh', !clickedQuickLink);
+        setElVal('WDMJ', 'wdmj', !clickedQuickLink);
         const orgName = document.getElementById('ORG_NAME');
-        if (orgName) orgName.value = optText;
+        if (orgName && (!clickedQuickLink || !orgName.value)) orgName.value = optText;
         const orgIdV = document.getElementById('ORG_ID_V');
-        if (orgIdV) orgIdV.value = opt.value;
+        if (orgIdV && (!clickedQuickLink || !orgIdV.value)) orgIdV.value = opt.value;
 
-        // If CCB quickQuery dropdown is currently open with a matching item, click it too
-        const quickLinks = document.querySelectorAll('#quickQuery_content_box a');
-        for (const link of quickLinks) {
-          if ((link.textContent || '').includes(optText) && isElementVisible(link)) {
-            link.click();
-            break;
-          }
+        // Guarantee quickQuery dropdown does not remain open covering the form
+        const queryContainer = document.getElementById('quickQuery_container');
+        if (queryContainer && isElementVisible(queryContainer)) {
+          queryContainer.style.display = 'none';
         }
 
         const quotaRaw = opt.getAttribute('jnbsl');
@@ -783,9 +823,72 @@ function focusCaptchaInput() {
 }
 
 /**
+ * Checks CCB sensitive personal info authorization checkbox (#NOTICECHECK) so #submitButton becomes active.
+ * Never clicks #submitButton itself.
+ * @returns {boolean}
+ */
+function ensureCcbAgreementChecked() {
+  const checkbox = document.getElementById('NOTICECHECK');
+  if (!checkbox || checkbox.tagName.toLowerCase() !== 'input' || checkbox.type !== 'checkbox') {
+    return false;
+  }
+  if (checkbox.disabled || !isElementVisible(checkbox) || checkbox.checked) {
+    return false;
+  }
+  checkbox.click();
+  return Boolean(checkbox.checked);
+}
+
+/**
+ * Reads CCB per-product max booking quantity from #Scr_PD_ECD (4th segment) or #KYYSPAN.
+ * @returns {number|null}
+ */
+function getCcbMaxQuantity() {
+  const productSelect = document.getElementById('Scr_PD_ECD');
+  if (productSelect && productSelect.value) {
+    const parts = String(productSelect.value).split('|');
+    const maxFromProduct = Number(parts[3]);
+    if (Number.isInteger(maxFromProduct) && maxFromProduct > 0) {
+      return maxFromProduct;
+    }
+  }
+  const maxSpan = document.getElementById('KYYSPAN');
+  if (maxSpan) {
+    const maxFromSpan = Number((maxSpan.textContent || '').trim());
+    if (Number.isInteger(maxFromSpan) && maxFromSpan > 0) {
+      return maxFromSpan;
+    }
+  }
+  return null;
+}
+
+/**
+ * Focuses CCB SMS verification input (#MOBILE_CODE) if visible and empty.
+ * @returns {boolean}
+ */
+function focusSmsCodeInput() {
+  const el = document.getElementById('MOBILE_CODE');
+  if (!el || el.tagName.toLowerCase() !== 'input' || el.disabled || el.readOnly || !isElementVisible(el)) {
+    return false;
+  }
+  if (String(el.value || '').trim() !== '') {
+    return false;
+  }
+  try {
+    if (typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'center', behavior: 'instant' });
+    }
+    el.focus();
+    return true;
+  } catch (err) {
+    return false;
+  }
+}
+
+/**
  * Fills matching form fields on the current document (async for cascade selects).
  * @param {Record<string, unknown>} data
- * @param {{ branchIndex?: number, forceBranch?: boolean, branchOnly?: boolean }} [options]
+ * @param {{ branchIndex?: number, forceBranch?: boolean, branchOnly?: boolean, focusSmsAfterBranch?: boolean }} [options]
  * @returns {Promise<{ success: boolean, filled: string[], unmatched: string[], focusedCaptcha: boolean, soldOut?: boolean, skippedForSms?: boolean, notice?: string, noticeType?: string }>}
  */
 async function fillFormAsync(data, options = {}) {
@@ -851,8 +954,29 @@ async function fillFormAsync(data, options = {}) {
     if (!value) {
       return;
     }
-    if (fillSingleField(key, value, usedElements)) {
+
+    let fillVal = value;
+    let qtyNotice = '';
+
+    if (key === 'appointmentQuantity') {
+      const savedQty = Number(value);
+      const pageMax = getCcbMaxQuantity();
+      if (pageMax && Number.isInteger(savedQty) && savedQty > 0) {
+        if (savedQty > pageMax) {
+          fillVal = String(pageMax);
+          qtyNotice = `已按当前品种上限自动调整数量为 ${pageMax}（原配置 ${savedQty}）`;
+        } else if (savedQty < pageMax) {
+          qtyNotice = `已填数量 ${savedQty}（当前页面上限 ${pageMax}，留空可默认满额）`;
+        }
+      }
+    }
+
+    if (fillSingleField(key, fillVal, usedElements)) {
       filled.push(label);
+      if (qtyNotice && !notice) {
+        notice = qtyNotice;
+        noticeType = 'warning';
+      }
       if (key === 'appointmentDate') {
         const allowedWeek = (document.getElementById('CheckWeek_input')?.value || '').trim();
         const compactDate = value.replace(/-/g, '');
@@ -868,9 +992,16 @@ async function fillFormAsync(data, options = {}) {
     }
   });
 
-  // 4. Auto-focus captcha box when filling personal info (and not branch-only switch)
+  // 4. Auto-check CCB authorization checkbox (#NOTICECHECK) to enable submit button
+  if (filled.length > 0 || skippedForSms) {
+    ensureCcbAgreementChecked();
+  }
+
+  // 5. Auto-focus captcha or SMS code box to save manual clicks
   let focusedCaptcha = false;
-  if (filled.length > 0 && !options.branchOnly) {
+  if (options.focusSmsAfterBranch) {
+    focusedCaptcha = focusSmsCodeInput();
+  } else if (filled.length > 0 && !options.branchOnly) {
     focusedCaptcha = focusCaptchaInput();
   }
 
@@ -904,6 +1035,112 @@ let cachedInfoList = [];
 let activePersonIndex = 0;
 let activeBranchIndex = 0;
 const soldOutBranchKeys = new Set();
+let pendingSmsAutoBranch = null;
+let smsWatcherObserver = null;
+let smsWatcherTimer = null;
+let lastAutoTriggeredFlowId = '';
+
+/**
+ * Stops watching for CCB post-SMS #FLOWID readiness.
+ */
+function disarmCcbSmsWatcher() {
+  pendingSmsAutoBranch = null;
+  if (smsWatcherObserver) {
+    smsWatcherObserver.disconnect();
+    smsWatcherObserver = null;
+  }
+  if (smsWatcherTimer) {
+    clearInterval(smsWatcherTimer);
+    smsWatcherTimer = null;
+  }
+}
+
+/**
+ * Watches CCB #FLOWID / #to_code after basic fill; as soon as SMS succeeds,
+ * automatically selects the target branch, fills exchange date, and focuses #MOBILE_CODE.
+ * @param {Record<string, unknown>} person
+ * @param {number} branchIndex
+ * @param {number} [personIndex]
+ */
+function armCcbSmsWatcher(person, branchIndex, personIndex = activePersonIndex) {
+  disarmCcbSmsWatcher();
+  if (!person || !isCcbSmsPending()) {
+    return;
+  }
+  const helper = globalThis.JNBHelper;
+  const targets = helper ? helper.getRecordBranchTargets(person) : [];
+  if (targets.length === 0) {
+    return;
+  }
+
+  pendingSmsAutoBranch = {
+    person,
+    branchIndex,
+    personIndex,
+    armedAt: Date.now()
+  };
+
+  const checkAndTrigger = () => {
+    if (!pendingSmsAutoBranch) {
+      disarmCcbSmsWatcher();
+      return;
+    }
+    if (Date.now() - pendingSmsAutoBranch.armedAt > 180000) {
+      disarmCcbSmsWatcher();
+      return;
+    }
+
+    const flowId = document.getElementById('FLOWID');
+    const flowVal = flowId ? String(flowId.value || '').trim() : '';
+    if (!flowVal || flowVal === lastAutoTriggeredFlowId) {
+      return;
+    }
+
+    lastAutoTriggeredFlowId = flowVal;
+    const task = pendingSmsAutoBranch;
+    disarmCcbSmsWatcher();
+
+    setToolbarStatus('短信已发送，正在自动选网点...', 'info');
+    fillFormAsync(task.person, {
+      branchIndex: task.branchIndex,
+      forceBranch: true,
+      branchOnly: true,
+      focusSmsAfterBranch: true
+    }).then(result => {
+      if (result.soldOut) {
+        soldOutBranchKeys.add(`${task.person.idCard || task.personIndex}:${task.branchIndex}`);
+        renderToolbar();
+        setToolbarStatus(result.notice || '⚠️ 首选网点已售完，请按 Alt+N 切下一个！', 'warning');
+        return;
+      }
+      if (result.filled.includes('预约网点')) {
+        if (result.notice) {
+          setToolbarStatus(`短信已发！${result.notice}`, result.noticeType || 'warning');
+        } else {
+          setToolbarStatus('短信已发！已自动选好网点与日期，请输入短信验证码', 'success');
+        }
+        return;
+      }
+      reportToolbarResult(result, '短信已发：');
+    }).catch(err => {
+      console.error('短信后自动选网点失败:', err);
+      setToolbarStatus('自动选网点失败，请点击浮条网点重试', 'error');
+    });
+  };
+
+  const smsBtn = document.getElementById('to_code');
+  if (smsBtn && typeof MutationObserver !== 'undefined') {
+    smsWatcherObserver = new MutationObserver(checkAndTrigger);
+    smsWatcherObserver.observe(smsBtn, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+      attributes: true
+    });
+  }
+
+  smsWatcherTimer = setInterval(checkAndTrigger, 250);
+}
 
 /**
  * Checks whether the current document is a bank reservation page (or local test page).
@@ -1075,10 +1312,17 @@ async function triggerToolbarFillPerson(personIndex) {
 
   activePersonIndex = personIndex;
   activeBranchIndex = 0;
+  disarmCcbSmsWatcher();
+  if (!String(document.getElementById('FLOWID')?.value || '').trim()) {
+    lastAutoTriggeredFlowId = '';
+  }
   renderToolbar();
   setToolbarStatus(`正在填写 ${person.userName}...`, 'info');
 
   const result = await fillFormAsync(person, { branchIndex: activeBranchIndex, forceBranch: false });
+  if (result.skippedForSms) {
+    armCcbSmsWatcher(person, activeBranchIndex, personIndex);
+  }
   if (result.soldOut) {
     soldOutBranchKeys.add(`${person.idCard || personIndex}:${activeBranchIndex}`);
     renderToolbar();
@@ -1104,6 +1348,7 @@ async function triggerToolbarSwitchBranch(branchIndex) {
   }
 
   activeBranchIndex = branchIndex;
+  disarmCcbSmsWatcher();
   renderToolbar();
   const shortName = helper.formatShortBranchLabel(branchTargets[branchIndex]);
   setToolbarStatus(`正在切换网点：${shortName}...`, 'info');
@@ -1422,12 +1667,20 @@ if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage)
 
     const isSwitchOnly = request.action === 'switchBranch';
     const isTopFrame = window === window.top;
+    const requestedBranchIdx = Number.isInteger(request.branchIndex) && request.branchIndex >= 0
+      ? request.branchIndex
+      : 0;
+
+    disarmCcbSmsWatcher();
 
     fillFormAsync(request.data, {
-      branchIndex: request.branchIndex,
+      branchIndex: requestedBranchIdx,
       forceBranch: isSwitchOnly,
       branchOnly: isSwitchOnly
     }).then(result => {
+      if (result.skippedForSms) {
+        armCcbSmsWatcher(request.data, requestedBranchIdx);
+      }
       if (isTopFrame && toolbarMounted) {
         reportToolbarResult(result, '');
       }
