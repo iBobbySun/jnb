@@ -1,51 +1,37 @@
+const PHONE_REG = /^1[3-9]\d{9}$/;
+const QUANTITY_REG = /^[1-9]\d*$/;
+
+let notificationHideTimer = null;
+let notificationRemoveTimer = null;
+
 document.addEventListener('DOMContentLoaded', () => {
-  // 加载已保存的个人信息列表和设置
   loadInfoList();
-  loadSettings();
-  
-  // 添加新信息按钮事件
+
   document.getElementById('addNewInfo').addEventListener('click', () => {
     chrome.windows.create({
       url: 'edit.html?mode=add',
       type: 'popup',
-      width: 360,
-      height: 480,
-      left: window.screenX + window.outerWidth - 360,
+      width: 390,
+      height: 590,
+      left: window.screenX + window.outerWidth - 390,
       top: window.screenY
     });
   });
-  
-  // 导出数据
+
   document.getElementById('exportData').addEventListener('click', exportData);
-  
-  // 导入数据
   document.getElementById('importData').addEventListener('click', importData);
-  
-  // 帮助按钮
   document.getElementById('helpBtn').addEventListener('click', showHelp);
-  
-  // 开关事件
-  document.getElementById('autoVerifyCode').addEventListener('change', (e) => {
-    chrome.storage.local.set({ autoVerifyCode: e.target.checked });
-  });
-  
-  document.getElementById('autoFill').addEventListener('change', (e) => {
-    chrome.storage.local.set({ autoFill: e.target.checked });
-  });
-  
-  // 添加消息监听
-  chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
-    if (request.action === 'refreshList') {
+
+  chrome.runtime.onMessage.addListener((request) => {
+    if (request && request.action === 'refreshList') {
       loadInfoList();
     }
   });
-  
-  // 添加银行链接折叠功能
+
   const toggleBtn = document.getElementById('toggleBankLinks');
   const content = document.querySelector('.bank-links-content');
   const toggleIcon = document.querySelector('.toggle-icon');
-  
-  // 从存储中获取折叠状态
+
   chrome.storage.local.get('bankLinksExpanded', (result) => {
     if (result.bankLinksExpanded) {
       content.style.display = 'grid';
@@ -57,20 +43,22 @@ document.addEventListener('DOMContentLoaded', () => {
     const isHidden = content.style.display === 'none';
     content.style.display = isHidden ? 'grid' : 'none';
     toggleIcon.classList.toggle('active');
-    
-    // 保存折叠状态
     chrome.storage.local.set({ bankLinksExpanded: isHidden });
   });
 });
 
-// 加载信息列表
+/**
+ * Loads saved records from local storage and renders the list.
+ * @param {Function} [callback]
+ */
 function loadInfoList(callback) {
+  const helper = globalThis.JNBHelper;
   const infoList = document.getElementById('infoList');
   infoList.innerHTML = '';
-  
+
   chrome.storage.local.get('infoList', (result) => {
     const list = result.infoList || [];
-    
+
     if (list.length === 0) {
       infoList.innerHTML = `
         <div class="empty-state">
@@ -83,39 +71,77 @@ function loadInfoList(callback) {
       list.forEach((info, index) => {
         const div = document.createElement('div');
         div.className = 'info-item';
-        
-        div.innerHTML = `
-          <div class="info-text">姓名：${info.userName}</div>
-          <div class="info-text">证件号：${info.idCard}</div>
-          <div class="info-text">手机号：${info.phone}</div>
-          <div class="info-text">预约网点：${info.appointmentBranch}</div>
-          <div class="info-text">预约数量：${info.appointmentQuantity}</div>
-          <div class="info-actions">
-            <button class="fill-btn">填写</button>
-            <button class="edit-btn">编辑</button>
-            <button class="delete-btn">删除</button>
-          </div>
-        `;
-        
-        // 填写按钮事件
-        div.querySelector('.fill-btn').addEventListener('click', () => {
-          fillInfo(info);
+
+        const branchTargets = helper.getRecordBranchTargets(info);
+        const branchDisplay = branchTargets.length > 0
+          ? branchTargets.map((t, idx) => `${idx + 1}.${helper.formatShortBranchLabel(t)}`).join(' / ')
+          : '';
+
+        const shortcutTag = index < 4 ? ` [Alt+${index + 1}]` : '';
+        const fields = [
+          `姓名：${info.userName || ''}${shortcutTag}`,
+          `证件号：${info.idCard || ''}`,
+          `手机号：${info.phone || ''}`
+        ];
+
+        if (branchDisplay) {
+          fields.push(`网点(${branchTargets.length})：${branchDisplay}`);
+        }
+        if (info.appointmentQuantity) {
+          fields.push(`预约数量：${info.appointmentQuantity}`);
+        }
+        if (info.appointmentDate) {
+          fields.push(`兑换日期：${info.appointmentDate}`);
+        }
+
+        fields.forEach(text => {
+          const line = document.createElement('div');
+          line.className = 'info-text';
+          line.textContent = text;
+          div.appendChild(line);
         });
-        
-        // 编辑按钮事件
-        div.querySelector('.edit-btn').addEventListener('click', () => {
+
+        if (branchTargets.length > 0) {
+          const chipsWrap = document.createElement('div');
+          chipsWrap.className = 'branch-chips';
+          branchTargets.forEach((target, branchIdx) => {
+            const chip = document.createElement('button');
+            chip.className = 'branch-chip';
+            chip.type = 'button';
+            chip.title = `点击单独切换到：${helper.formatBranchTarget(target)}`;
+            chip.textContent = `${branchIdx + 1}.${helper.formatShortBranchLabel(target)}`;
+            chip.addEventListener('click', () => switchBranchOnly(info, branchIdx));
+            chipsWrap.appendChild(chip);
+          });
+          div.appendChild(chipsWrap);
+        }
+
+        const actions = document.createElement('div');
+        actions.className = 'info-actions';
+
+        const fillBtn = document.createElement('button');
+        fillBtn.className = 'fill-btn';
+        fillBtn.textContent = '填写';
+        fillBtn.addEventListener('click', () => fillInfo(info, 0));
+
+        const editBtn = document.createElement('button');
+        editBtn.className = 'edit-btn';
+        editBtn.textContent = '编辑';
+        editBtn.addEventListener('click', () => {
           chrome.windows.create({
             url: `edit.html?mode=edit&index=${index}`,
             type: 'popup',
-            width: 360,
-            height: 480,
-            left: window.screenX + window.outerWidth - 360,
+            width: 390,
+            height: 590,
+            left: window.screenX + window.outerWidth - 390,
             top: window.screenY
           });
         });
-        
-        // 删除按钮事件
-        div.querySelector('.delete-btn').addEventListener('click', () => {
+
+        const deleteBtn = document.createElement('button');
+        deleteBtn.className = 'delete-btn';
+        deleteBtn.textContent = '删除';
+        deleteBtn.addEventListener('click', () => {
           if (confirm('确定要删除这条信息吗？')) {
             list.splice(index, 1);
             chrome.storage.local.set({ infoList: list }, () => {
@@ -124,81 +150,149 @@ function loadInfoList(callback) {
             });
           }
         });
-        
+
+        actions.appendChild(fillBtn);
+        actions.appendChild(editBtn);
+        actions.appendChild(deleteBtn);
+        div.appendChild(actions);
+
         infoList.appendChild(div);
       });
     }
-    
-    // 如果有回调函数，执行它
+
     if (typeof callback === 'function') {
       callback();
     }
   });
 }
 
-// 填写信息到页面
-function fillInfo(info) {
-  chrome.tabs.query({active: true, currentWindow: true}, (tabs) => {
+/**
+ * Formats response feedback from content.js into a concise user notification.
+ * @param {any} response
+ */
+function reportContentResponse(response) {
+  const filled = Array.isArray(response?.filled) ? response.filled : [];
+  const unmatched = Array.isArray(response?.unmatched) ? response.unmatched : [];
+  const notice = typeof response?.notice === 'string' ? response.notice : '';
+
+  if (notice) {
+    const level = response?.noticeType || (filled.length > 0 ? 'warning' : 'error');
+    showNotification(notice, level, 3800);
+    return;
+  }
+
+  if (filled.length > 0 && unmatched.length === 0) {
+    const focusSuffix = response?.focusedCaptcha ? '，已聚焦验证码框' : '';
+    showNotification(`已填写全部 ${filled.length} 项（${filled.join('、')}）${focusSuffix}`, 'success', 2800);
+  } else if (filled.length > 0 && unmatched.length > 0) {
+    showNotification(`已填 ${filled.length} 项（${filled.join('、')}）；未匹配：${unmatched.join('、')}`, 'warning', 3800);
+  } else {
+    showNotification('未在当前页面找到可填写字段', 'error', 2500);
+  }
+}
+
+/**
+ * Sends personal info to the active tab and reports actual matched/unmatched fields.
+ * @param {Record<string, unknown>} info
+ * @param {number} [branchIndex=0]
+ */
+function fillInfo(info, branchIndex = 0) {
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     if (!tabs[0]?.id) {
       showNotification('无法获取当前标签页，请刷新后重试', 'error');
       return;
     }
-    
+
     chrome.tabs.sendMessage(tabs[0].id, {
       action: 'fillPersonalInfo',
-      data: info
+      data: info,
+      branchIndex
     }, (response) => {
       if (chrome.runtime.lastError) {
         console.error('消息发送错误:', chrome.runtime.lastError);
         showNotification('连接失败，请刷新页面后重试', 'error');
         return;
       }
-      
-      if (response?.success) {
-        showNotification('信息填写成功！', 'success');
-      } else {
-        showNotification('信息填写失败，请检查页面是否正确', 'error');
-      }
+
+      reportContentResponse(response);
     });
   });
 }
 
-// 显示通知
-function showNotification(message, type = 'info') {
+/**
+ * Switches only the branch cascade (plus date/quantity) to a specific backup branch index.
+ * @param {Record<string, unknown>} info
+ * @param {number} branchIndex
+ */
+function switchBranchOnly(info, branchIndex) {
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    if (!tabs[0]?.id) {
+      showNotification('无法获取当前标签页，请刷新后重试', 'error');
+      return;
+    }
+
+    chrome.tabs.sendMessage(tabs[0].id, {
+      action: 'switchBranch',
+      data: info,
+      branchIndex
+    }, (response) => {
+      if (chrome.runtime.lastError) {
+        console.error('消息发送错误:', chrome.runtime.lastError);
+        showNotification('连接失败，请刷新页面后重试', 'error');
+        return;
+      }
+
+      reportContentResponse(response);
+    });
+  });
+}
+
+/**
+ * Shows a toast notification, cancelling any pending timers from previous notifications.
+ * @param {string} message
+ * @param {string} [type='info']
+ * @param {number} [duration=2500]
+ */
+function showNotification(message, type = 'info', duration = 2500) {
+  if (notificationHideTimer) {
+    clearTimeout(notificationHideTimer);
+    notificationHideTimer = null;
+  }
+  if (notificationRemoveTimer) {
+    clearTimeout(notificationRemoveTimer);
+    notificationRemoveTimer = null;
+  }
+
   const existingNotification = document.querySelector('.notification');
   if (existingNotification) {
     existingNotification.remove();
   }
-  
+
   const notification = document.createElement('div');
   notification.className = `notification ${type}`;
   notification.textContent = message;
   document.body.appendChild(notification);
-  
+
   requestAnimationFrame(() => {
     notification.classList.add('show');
-    setTimeout(() => {
+    notificationHideTimer = setTimeout(() => {
       notification.classList.remove('show');
-      setTimeout(() => notification.remove(), 300);
-    }, 2000);
-  });
-}
-
-// 其他辅助函数...
-function loadSettings() {
-  chrome.storage.local.get(['autoVerifyCode', 'autoFill'], (result) => {
-    document.getElementById('autoVerifyCode').checked = result.autoVerifyCode || false;
-    document.getElementById('autoFill').checked = result.autoFill || false;
+      notificationRemoveTimer = setTimeout(() => {
+        notification.remove();
+        notificationRemoveTimer = null;
+      }, 300);
+      notificationHideTimer = null;
+    }, duration);
   });
 }
 
 function showHelp() {
-  showNotification('使用帮助：点击填写按钮可自动填写信息', 'info');
+  showNotification('银行页右下角有浮条，也可按 Alt+1~4 填人、Alt+N 切换备选网点；建行需先获取短信再切网点', 'info', 4200);
 }
 
 function exportData() {
   chrome.storage.local.get('infoList', (result) => {
-    const data = JSON.stringify(result.infoList || []);
+    const data = JSON.stringify(result.infoList || [], null, 2);
     const blob = new Blob([data], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -210,33 +304,119 @@ function exportData() {
   });
 }
 
+/**
+ * Normalizes and validates an imported record object.
+ * @param {unknown} raw
+ * @returns {Record<string, unknown>|null}
+ */
+function normalizeImportedRecord(raw) {
+  const helper = globalThis.JNBHelper;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null;
+  }
+
+  const userName = typeof raw.userName === 'string' ? raw.userName.trim() : '';
+  const idCheck = helper.isValidChineseIdCard(raw.idCard);
+  const phone = typeof raw.phone === 'string' ? raw.phone.trim() : '';
+  const appointmentQuantity = raw.appointmentQuantity == null ? '' : String(raw.appointmentQuantity).trim();
+  const normalizedDate = helper.normalizeDateInput(raw.appointmentDate);
+
+  if (!userName || !idCheck.valid || !PHONE_REG.test(phone)) {
+    return null;
+  }
+
+  if (appointmentQuantity && !QUANTITY_REG.test(appointmentQuantity)) {
+    return null;
+  }
+
+  if (raw.appointmentDate && normalizedDate === null) {
+    return null;
+  }
+
+  const branchTargets = helper.getRecordBranchTargets(raw);
+
+  return {
+    userName,
+    idCard: idCheck.normalized,
+    phone,
+    appointmentBranch: branchTargets.length > 0 ? branchTargets[0].branch : '',
+    branchTargets,
+    appointmentQuantity,
+    appointmentDate: normalizedDate || ''
+  };
+}
+
 function importData() {
   const input = document.createElement('input');
   input.type = 'file';
   input.accept = '.json';
-  
+
   input.onchange = (e) => {
     const file = e.target.files[0];
+    if (!file) {
+      return;
+    }
+
     const reader = new FileReader();
-    
+
     reader.onload = (event) => {
       try {
         const data = JSON.parse(event.target.result);
-        if (Array.isArray(data)) {
-          chrome.storage.local.set({ infoList: data }, () => {
-            showNotification('数据导入成功！', 'success');
-            loadInfoList();
-          });
-        } else {
+        if (!Array.isArray(data)) {
           throw new Error('Invalid data format');
         }
+
+        chrome.storage.local.get('infoList', (result) => {
+          const existingList = Array.isArray(result.infoList) ? result.infoList : [];
+          const seenIdCards = new Set(
+            existingList.map(item => String(item.idCard || '').trim().toUpperCase()).filter(Boolean)
+          );
+
+          const added = [];
+          let invalidCount = 0;
+          let duplicateCount = 0;
+
+          data.forEach(item => {
+            const normalized = normalizeImportedRecord(item);
+            if (!normalized) {
+              invalidCount++;
+              return;
+            }
+            if (seenIdCards.has(normalized.idCard)) {
+              duplicateCount++;
+              return;
+            }
+            seenIdCards.add(normalized.idCard);
+            added.push(normalized);
+          });
+
+          if (added.length === 0 && duplicateCount > 0) {
+            showNotification(`未新增：跳过重复 ${duplicateCount} 条` + (invalidCount > 0 ? `，无效 ${invalidCount} 条` : ''), 'warning', 3000);
+            return;
+          }
+
+          if (added.length === 0) {
+            showNotification('数据格式错误或无有效记录！', 'error');
+            return;
+          }
+
+          const mergedList = existingList.concat(added);
+          chrome.storage.local.set({ infoList: mergedList }, () => {
+            const notes = [];
+            if (duplicateCount > 0) notes.push(`跳过重复 ${duplicateCount} 条`);
+            if (invalidCount > 0) notes.push(`无效 ${invalidCount} 条`);
+            const suffix = notes.length > 0 ? `（${notes.join('，')}）` : '';
+            showNotification(`成功导入 ${added.length} 条${suffix}`, 'success', 3000);
+            loadInfoList();
+          });
+        });
       } catch (err) {
-        showNotification('数据格式错误！', 'error');
+        showNotification('数据格式错误或无有效记录！', 'error');
       }
     };
-    
+
     reader.readAsText(file);
   };
-  
+
   input.click();
 }
