@@ -10,32 +10,39 @@
       <h2 id="dialogTitle">添加信息</h2>
       <button class="close-btn">&times;</button>
     </div>
-    
+
     <div class="form-content">
       <div class="input-group">
         <label>姓名</label>
         <input type="text" id="userName" placeholder="请输入姓名" autocomplete="off">
       </div>
-      
+
       <div class="input-group">
-        <label>身份证号</label>
-        <input type="text" id="idCard" placeholder="请输入身份证号" autocomplete="off">
-      </div>
-      
-      <div class="input-group">
-        <label>手机号</label>
-        <input type="text" id="phone" placeholder="请输入手机号" autocomplete="off">
+        <label>身份证号（含18位校验码验证）</label>
+        <input type="text" id="idCard" placeholder="请输入18位二代身份证号" maxlength="18" autocomplete="off">
       </div>
 
       <div class="input-group">
-        <label>预约网点（下拉选择不一定会成功）</label>
-        <input type="text" id="appointmentBranch" placeholder="请输入预约网点" autocomplete="off">
+        <label>手机号（允许家人共用）</label>
+        <input type="text" id="phone" placeholder="请输入11位手机号" maxlength="11" autocomplete="off">
       </div>
-      
 
       <div class="input-group">
-        <label>预约数量</label>
-        <input type="number" id="appointmentQuantity" placeholder="请输入预约数量" autocomplete="off">
+        <label>预约网点（支持多个备选，每行一个）</label>
+        <textarea id="appointmentBranch" rows="4" placeholder="例如每行一个（北京各区自动补省/市）：&#10;朝阳区，平乐园支行&#10;朝阳区，北京光华支行&#10;丰台区，宋家庄支行&#10;大兴区，北京经济技术开发区分行"></textarea>
+        <div class="field-hint">格式支持“区，网点”或“省/市/区/网点”，建行会自动联动省市区并支持浮条一键切换。</div>
+      </div>
+
+      <div class="input-row">
+        <div class="input-group">
+          <label>预约数量</label>
+          <input type="number" id="appointmentQuantity" placeholder="如 10" min="1" autocomplete="off">
+        </div>
+
+        <div class="input-group">
+          <label>兑换日期（可选）</label>
+          <input type="date" id="appointmentDate" autocomplete="off">
+        </div>
       </div>
 
       <div class="button-group">
@@ -44,6 +51,7 @@
       </div>
     </div>
   </div>
+  <script src="utils.js"></script>
   <script src="edit.js"></script>
 </body>
-</html> 
+</html>
