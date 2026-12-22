@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "纪念币快速预约助手",
-  "version": "1.1",
+  "version": "1.1.0",
   "description": "快速填写纪念币预约表单的 Chrome 扩展",
   "permissions": [
     "storage",
